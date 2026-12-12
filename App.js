@@ -6,15 +6,10 @@ import {
   ActivityIndicator,
   TouchableOpacity,
   BackHandler,
-  AppState,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { StatusBar } from 'expo-status-bar';
 import * as KeepAwake from 'expo-keep-awake';
-import notifee, {
-  AndroidImportance,
-  AndroidForegroundServiceType,
-} from '@notifee/react-native';
 
 /* ============================================================
    CONFIG — mexa só aqui
@@ -23,50 +18,9 @@ import notifee, {
 const KIOSK_URL =
   'https://virtuallocutor.com.br/locutor/public/store/panel.php';
 
-// false = a tela PODE apagar; o áudio continua pelo foreground service.
-// Se em ALGUM celular o som parar com a tela apagada, troque para true
-// (a tela fica ligada e o áudio nunca para — plano B garantido).
-const KEEP_SCREEN_ON = false;
-
 // Segundos para tentar recarregar sozinho quando cair a internet / der erro.
 const AUTO_RETRY_SECONDS = 15;
 /* ============================================================ */
-
-// O foreground service precisa ser registrado no escopo do módulo.
-// É ele que mantém o app vivo e tocando com a tela apagada.
-notifee.registerForegroundService(() => {
-  return new Promise(() => {
-    // Nunca resolve: fica rodando até stopForegroundService().
-  });
-});
-
-async function startForegroundService() {
-  try {
-    await notifee.requestPermission();
-    const channelId = await notifee.createChannel({
-      id: 'vl-player',
-      name: 'Player VirtualLocutor',
-      importance: AndroidImportance.LOW,
-      vibration: false,
-    });
-    await notifee.displayNotification({
-      title: 'VirtualLocutor',
-      body: 'Tocando na loja',
-      android: {
-        channelId,
-        asForegroundService: true,
-        ongoing: true,
-        smallIcon: 'ic_launcher',
-        pressAction: { id: 'default' },
-        foregroundServiceTypes: [
-          AndroidForegroundServiceType.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        ],
-      },
-    });
-  } catch (e) {
-    console.log('FGS error', e);
-  }
-}
 
 export default function App() {
   const webRef = useRef(null);
@@ -80,27 +34,17 @@ export default function App() {
     setReloadKey((k) => k + 1);
   }, []);
 
-  // Liga o serviço de segundo plano (tela apagada). Não bloqueia a tela.
+  // Mantém a tela ligada -> o áudio nunca para.
   useEffect(() => {
-    startForegroundService();
-    if (KEEP_SCREEN_ON) KeepAwake.activateKeepAwakeAsync().catch(() => {});
+    KeepAwake.activateKeepAwakeAsync().catch(() => {});
     return () => {
-      notifee.stopForegroundService().catch(() => {});
-      if (KEEP_SCREEN_ON) KeepAwake.deactivateKeepAwake().catch(() => {});
+      KeepAwake.deactivateKeepAwake().catch(() => {});
     };
   }, []);
 
   // Trava o botão "voltar".
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
-    return () => sub.remove();
-  }, []);
-
-  // Ao voltar do segundo plano, garante o serviço rodando.
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') startForegroundService();
-    });
     return () => sub.remove();
   }, []);
 
