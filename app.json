@@ -9,6 +9,16 @@
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0b0f1a",
     "assetBundlePatterns": ["**/*"],
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0b0f1a",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200
+        }
+      ]
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "br.com.virtuallocutor.kiosk"
