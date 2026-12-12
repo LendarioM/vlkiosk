@@ -28,6 +28,12 @@ jobs:
       - name: Expo prebuild (Android)
         run: npx expo prebuild --platform android --no-install
 
+      - name: Tune Gradle (more heap + disable jetifier)
+        run: |
+          printf '\norg.gradle.jvmargs=-Xmx5120m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8\n' >> android/gradle.properties
+          printf 'android.enableJetifier=false\n' >> android/gradle.properties
+          printf 'org.gradle.parallel=false\n' >> android/gradle.properties
+
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
