@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Image,
   AppState,
+  Linking,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -15,8 +16,12 @@ import TrackPlayer, {
   Capability,
   Event,
   State,
+  RepeatMode,
   AppKilledPlaybackBehavior,
 } from 'react-native-track-player';
+
+// áudio mudo (tocado em loop durante as pausas, pra não deixar o app "dormir")
+const SILENCE = require('./assets/silence.mp3');
 
 /* ============================================================
    CONFIG
@@ -44,6 +49,11 @@ async function apiNext(token) {
   try {
     await fetch(BASE + '/api/next.php?token=' + encodeURIComponent(token));
   } catch (e) {}
+}
+
+// Contatos de suporte (abrem no WhatsApp)
+function openWhats(num) {
+  Linking.openURL('https://wa.me/' + num).catch(() => {});
 }
 
 /* ---------- Track Player ---------- */
@@ -80,6 +90,7 @@ export default function App() {
   // player status
   const [online, setOnline] = useState(true);
   const [nowPlaying, setNowPlaying] = useState('—');
+  const [nextTitle, setNextTitle] = useState('—');
 
   // engine refs
   const tokenRef = useRef(null);
@@ -88,9 +99,13 @@ export default function App() {
   const advancingRef = useRef(false);
   const pauseUntilRef = useRef(0);
   const intervalRef = useRef(null);
+  const silenceTimerRef = useRef(null);
+  const silenceIdRef = useRef(null);
+  const silenceEndRef = useRef(0);
 
   /* ---------- engine ---------- */
   const playItem = useCallback(async (item) => {
+    await TrackPlayer.setRepeatMode(RepeatMode.Off).catch(() => {});
     await TrackPlayer.reset();
     await TrackPlayer.add({
       id: String(item.id),
@@ -102,9 +117,19 @@ export default function App() {
     activeIdRef.current = item.id;
   }, []);
 
+  const endSilence = useCallback(async () => {
+    silenceIdRef.current = null;
+    silenceEndRef.current = 0;
+    pauseUntilRef.current = 0;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    await TrackPlayer.setRepeatMode(RepeatMode.Off).catch(() => {});
+  }, []);
+
   const tick = useCallback(async () => {
     if (busyRef.current || !tokenRef.current) return;
-    if (pauseUntilRef.current && Date.now() < pauseUntilRef.current) return;
     busyRef.current = true;
     try {
       const json = await apiPoll(tokenRef.current);
@@ -115,8 +140,12 @@ export default function App() {
       setOnline(true);
       setNowPlaying(json.now_playing || '—');
 
+      const nx = json.next;
+      setNextTitle(nx ? (nx.type === 'pause' ? 'Pausa' : nx.title || 'Áudio') : '—');
+
       if (json.state === 'pause') {
         activeIdRef.current = null;
+        if (silenceIdRef.current) await endSilence();
         await TrackPlayer.pause().catch(() => {});
         return;
       }
@@ -125,14 +154,42 @@ export default function App() {
       if (!cur) return;
 
       if (cur.type === 'pause') {
-        // item de silêncio: para o áudio e agenda o avanço
-        activeIdRef.current = null;
-        await TrackPlayer.reset().catch(() => {});
         const secs = (cur.seconds || 5) * 1000;
-        pauseUntilRef.current = Date.now() + secs;
-        setTimeout(() => {
-          pauseUntilRef.current = 0;
-          advance();
+
+        // já estou nessa pausa? só verifico se o tempo acabou.
+        if (silenceIdRef.current === cur.id) {
+          if (Date.now() >= silenceEndRef.current) {
+            await endSilence();
+            advance();
+          }
+          return;
+        }
+
+        // inicia a pausa: toca o SILÊNCIO em loop (mantém o app vivo com a
+        // tela apagada) e marca quando deve acabar.
+        silenceIdRef.current = cur.id;
+        silenceEndRef.current = Date.now() + secs;
+        pauseUntilRef.current = silenceEndRef.current;
+        activeIdRef.current = null;
+        try {
+          await TrackPlayer.setRepeatMode(RepeatMode.Track);
+          await TrackPlayer.reset();
+          await TrackPlayer.add({
+            id: 'silence',
+            url: SILENCE,
+            title: 'Pausa',
+            artist: 'VirtualLocutor',
+          });
+          await TrackPlayer.play();
+        } catch (e) {}
+
+        // temporizador principal (dispara certo porque o silêncio está tocando)
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = setTimeout(async () => {
+          if (silenceIdRef.current === cur.id) {
+            await endSilence();
+            advance();
+          }
         }, secs);
         return;
       }
@@ -153,10 +210,12 @@ export default function App() {
     } finally {
       busyRef.current = false;
     }
-  }, [playItem]);
+  }, [playItem, endSilence]);
 
   const advance = useCallback(async () => {
     if (advancingRef.current || !tokenRef.current) return;
+    // se está no meio de uma pausa de silêncio, não avança (só o timer avança)
+    if (pauseUntilRef.current && Date.now() < pauseUntilRef.current) return;
     advancingRef.current = true;
     try {
       await apiNext(tokenRef.current);
@@ -173,9 +232,12 @@ export default function App() {
       await setupPlayer();
 
       TrackPlayer.addEventListener(Event.PlaybackQueueEnded, () => {
+        // ignora o "fim de faixa" disparado pelo reset durante uma pausa
+        if (pauseUntilRef.current && Date.now() < pauseUntilRef.current) return;
         advance();
       });
       TrackPlayer.addEventListener(Event.PlaybackError, () => {
+        if (pauseUntilRef.current && Date.now() < pauseUntilRef.current) return;
         // pula faixa com problema depois de 1,5s
         setTimeout(() => advance(), 1500);
       });
@@ -283,9 +345,23 @@ export default function App() {
         <Text style={styles.now} numberOfLines={2}>
           {nowPlaying}
         </Text>
+
+        <View style={styles.nextBox}>
+          <Text style={styles.nextLabel}>▶  PRÓXIMO</Text>
+          <Text style={styles.nextText} numberOfLines={1}>
+            {nextTitle}
+          </Text>
+        </View>
+
         {!online && (
           <Text style={styles.offline}>Sem conexão — tentando reconectar…</Text>
         )}
+
+        <View style={styles.support}>
+          <Text style={styles.supportTitle}>Suporte</Text>
+          <Text style={styles.supportLink}>📱  +55 13 99718-3128</Text>
+          <Text style={styles.supportLink}>📱  +55 86 99851-6141</Text>
+        </View>
       </View>
     );
   }
@@ -337,12 +413,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  logo: { width: 180, height: 180, borderRadius: 24, marginBottom: 16 },
-  store: { color: '#fff', fontSize: 22, fontWeight: '800', marginBottom: 10 },
-  dot: { width: 12, height: 12, borderRadius: 6, marginBottom: 18 },
+  logo: { width: 260, height: 260, borderRadius: 32, marginBottom: 18 },
+  store: { color: '#fff', fontSize: 24, fontWeight: '800', marginBottom: 10 },
+  dot: { width: 12, height: 12, borderRadius: 6, marginBottom: 20 },
   nowLabel: { color: '#64748b', fontSize: 12, letterSpacing: 1, textTransform: 'uppercase' },
-  now: { color: '#e2e8f0', fontSize: 18, fontWeight: '600', textAlign: 'center', marginTop: 4 },
+  now: { color: '#e2e8f0', fontSize: 19, fontWeight: '600', textAlign: 'center', marginTop: 4 },
+  nextBox: {
+    marginTop: 18,
+    alignItems: 'center',
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: '#1f2937',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    maxWidth: 360,
+  },
+  nextLabel: { color: '#6366f1', fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+  nextText: { color: '#cbd5e1', fontSize: 15, marginTop: 3, textAlign: 'center' },
   offline: { color: '#f59e0b', fontSize: 13, marginTop: 18, textAlign: 'center' },
+  support: { position: 'absolute', bottom: 30, alignItems: 'center' },
+  supportTitle: {
+    color: '#475569',
+    fontSize: 11,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+    marginBottom: 6,
+  },
+  supportLink: { color: '#94a3b8', fontSize: 15, marginVertical: 3 },
 
   loginWrap: {
     flex: 1,
