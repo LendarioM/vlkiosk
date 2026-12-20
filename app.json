@@ -3,12 +3,19 @@
     "name": "VirtualLocutor Player",
     "slug": "vlkiosk",
     "owner": "appthelog",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0b0f1a",
     "assetBundlePatterns": ["**/*"],
+    "runtimeVersion": { "policy": "appVersion" },
+    "updates": {
+      "url": "https://u.expo.dev/a6a784bd-f2f7-49bb-bcb0-848fa4b5342f",
+      "requestHeaders": { "expo-channel-name": "production" },
+      "fallbackToCacheTimeout": 0,
+      "checkAutomatically": "ON_LOAD"
+    },
     "plugins": [
       [
         "expo-splash-screen",
@@ -33,7 +40,7 @@
     },
     "android": {
       "package": "br.com.virtuallocutor.kiosk",
-      "versionCode": 14,
+      "versionCode": 16,
       "adaptiveIcon": {
         "backgroundColor": "#f9f7ea",
         "foregroundImage": "./assets/android-icon-foreground.png"

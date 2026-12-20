@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Updates from 'expo-updates';
 import TrackPlayer, {
   Capability,
   Event,
@@ -19,6 +20,7 @@ import TrackPlayer, {
   RepeatMode,
   AppKilledPlaybackBehavior,
 } from 'react-native-track-player';
+import { VolumeManager } from 'react-native-volume-manager';
 
 // áudio mudo (tocado em loop durante as pausas, pra não deixar o app "dormir")
 const SILENCE = require('./assets/silence.mp3');
@@ -28,7 +30,33 @@ const SILENCE = require('./assets/silence.mp3');
    ============================================================ */
 const BASE = 'https://virtuallocutor.com.br/locutor/public';
 const POLL_MS = 6000; // de quanto em quanto tempo checa o servidor
+const OTA_MS = 60 * 60 * 1000; // checa atualização de hora em hora
 /* ============================================================ */
+
+/* ---------- Atualização remota (OTA) ---------- */
+// Baixa a atualização em segundo plano (sem cortar o áudio) e só aplica
+// (reinicia) na madrugada (2h–5h), pra não interromper as lojas durante o dia.
+let otaDownloaded = false;
+async function checkOtaUpdate() {
+  try {
+    if (!Updates.isEnabled) return;
+    if (!otaDownloaded) {
+      const res = await Updates.checkForUpdateAsync();
+      if (res && res.isAvailable) {
+        await Updates.fetchUpdateAsync();
+        otaDownloaded = true;
+      }
+    }
+    if (otaDownloaded) {
+      const h = new Date().getHours();
+      if (h >= 2 && h < 5) {
+        await Updates.reloadAsync(); // aplica a atualização baixada
+      }
+    }
+  } catch (e) {
+    // nunca quebra o app por causa disso
+  }
+}
 
 /* ---------- API ---------- */
 async function apiLogin(email, pass) {
@@ -102,6 +130,7 @@ export default function App() {
   const silenceTimerRef = useRef(null);
   const silenceIdRef = useRef(null);
   const silenceEndRef = useRef(0);
+  const lastVolRef = useRef(-1);
 
   /* ---------- engine ---------- */
   const playItem = useCallback(async (item) => {
@@ -139,6 +168,14 @@ export default function App() {
       }
       setOnline(true);
       setNowPlaying(json.now_playing || '—');
+
+      // Volume de mídia definido no painel (aplica só quando muda, pra não
+      // ficar brigando com ajuste manual feito na loja).
+      if (typeof json.volume === 'number' && json.volume !== lastVolRef.current) {
+        lastVolRef.current = json.volume;
+        const v = Math.max(0, Math.min(100, json.volume)) / 100;
+        try { await VolumeManager.setVolume(v, { type: 'music', showUI: false }); } catch (e) {}
+      }
 
       const nx = json.next;
       setNextTitle(nx ? (nx.type === 'pause' ? 'Pausa' : nx.title || 'Áudio') : '—');
@@ -275,6 +312,19 @@ export default function App() {
     });
     return () => sub.remove();
   }, [tick]);
+
+  /* ---------- atualização remota (OTA) ---------- */
+  useEffect(() => {
+    checkOtaUpdate();
+    const t = setInterval(checkOtaUpdate, OTA_MS);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') checkOtaUpdate();
+    });
+    return () => {
+      clearInterval(t);
+      sub.remove();
+    };
+  }, []);
 
   /* ---------- login ---------- */
   const doLogin = useCallback(async () => {
